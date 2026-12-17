@@ -125,6 +125,24 @@ struct ClassroomVADTests {
             sessionChunkDirectory: offlineDirectory, modelURL: model, fallbackAudioURL: compressedURL)
         precondition(!transitioned.isEmpty && abs(transitioned.last!.endTime - originalDuration) < 0.15,
             "offline preparation must recover when compression retires the selected raw audio before opening")
+        for rate: Double in [16000, 48000] {
+            let raw = offlineDirectory.appendingPathComponent("test-\(Int(rate)).caf")
+            let destination = raw.deletingPathExtension().appendingPathExtension("m4a")
+            let format = AVAudioFormat(standardFormatWithSampleRate: rate, channels: 1)!
+            try autoreleasepool {
+                let writer = try AVAudioFile(forWriting: raw, settings: format.settings)
+                let pcm = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: 4096)!
+                pcm.frameLength = 4096
+                for index in 0..<4096 { pcm.floatChannelData![0][index] = 0.12 * sin(Float(index) * 0.07) }
+                for _ in 0..<180 { try writer.write(from: pcm) }
+            }
+            let bytes = try await AudioCompressor.compressToM4A(sourceURL: raw, destinationURL: destination)
+            let decoded = try AVAudioFile(forReading: destination)
+            precondition(decoded.fileFormat.streamDescription.pointee.mFormatID == kAudioFormatMPEG4AAC)
+            precondition(abs(Double(decoded.length) / rate - 180 * 4096 / rate) < 0.15)
+            precondition(bytes < 180 * 4096 && FileManager.default.fileExists(atPath: raw.path))
+            print("Verified CAF to AAC, rate=\(rate), bytes=\(bytes)")
+        }
         let corruptAudio = offlineDirectory.appendingPathComponent("corrupt.caf")
         try Data("not an audio file".utf8).write(to: corruptAudio)
         do {

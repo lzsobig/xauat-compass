@@ -23,51 +23,65 @@ public enum AudioCompressor {
         }
     }
     
-    /// 将输入音频转换为 AAC M4A
-    @discardableResult
-    public static func compressToM4A(sourceURL: URL, destinationURL: URL, bitrate: Int = 48000) async throws -> Int64 {
-        guard FileManager.default.fileExists(atPath: sourceURL.path) else {
-            throw CompressionError.fileNotFound
-        }
-        
-        // Publish only a completed container. Playback and offline ASR must not open a partial M4A.
-        let temporaryURL = destinationURL.deletingLastPathComponent()
-            .appendingPathComponent("compression-" + UUID().uuidString + ".m4a")
-        defer { try? FileManager.default.removeItem(at: temporaryURL) }
-        
-        let asset = AVURLAsset(url: sourceURL)
-        
-        guard let exportSession = AVAssetExportSession(asset: asset, presetName: AVAssetExportPresetAppleM4A) else {
+    // Keep the encoder off the main actor and close it before opening the output for verification.
+    private static func encode(_ input: AVAudioFile, to url: URL, bitrate: Int) throws {
+        let format = input.processingFormat
+        guard format.channelCount == 1, input.length > 0, format.sampleRate > 0,
+              let buffer = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: 16384) else {
             throw CompressionError.unsupportedFormat
         }
-        
-        exportSession.outputURL = temporaryURL
-        exportSession.outputFileType = AVFileType(rawValue: "com.apple.m4a-audio")
-        exportSession.shouldOptimizeForNetworkUse = true
-        
-        await withCheckedContinuation { continuation in
-            exportSession.exportAsynchronously {
-                continuation.resume()
-            }
+        let settings: [String: Any] = [
+            AVFormatIDKey: kAudioFormatMPEG4AAC,
+            AVSampleRateKey: format.sampleRate,
+            AVNumberOfChannelsKey: 1,
+            AVEncoderBitRateKey: bitrate
+        ]
+        let output = try AVAudioFile(forWriting: url, settings: settings,
+                                     commonFormat: format.commonFormat, interleaved: format.isInterleaved)
+        while input.framePosition < input.length {
+            try Task.checkCancellation()
+            try input.read(into: buffer, frameCount: buffer.frameCapacity)
+            guard buffer.frameLength > 0 else { throw CompressionError.exportFailed("原始音频读取不完整") }
+            try output.write(from: buffer)
         }
-        
-        switch exportSession.status {
-        case .completed:
-            let attrs = try FileManager.default.attributesOfItem(atPath: temporaryURL.path)
-            let size = attrs[.size] as? Int64 ?? 0
-            guard size > 0 else { throw CompressionError.exportFailed("导出文件为空") }
-            if FileManager.default.fileExists(atPath: destinationURL.path) {
-                _ = try FileManager.default.replaceItemAt(destinationURL, withItemAt: temporaryURL)
-            } else {
-                try FileManager.default.moveItem(at: temporaryURL, to: destinationURL)
-            }
-            return size
-        case .failed:
-            throw CompressionError.exportFailed(exportSession.error?.localizedDescription ?? "未知错误")
-        case .cancelled:
-            throw CompressionError.exportFailed("压缩被取消")
-        default:
-            throw CompressionError.exportFailed("压缩未完成")
+    }
+
+    private static func verify(_ url: URL, duration: Double) throws {
+        let audio = try AVAudioFile(forReading: url)
+        let format = audio.processingFormat
+        guard audio.fileFormat.streamDescription.pointee.mFormatID == kAudioFormatMPEG4AAC,
+              let buffer = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: 16384) else {
+            throw CompressionError.unsupportedFormat
         }
+        var frames: Int64 = 0
+        while frames < audio.length {
+            try Task.checkCancellation()
+            try audio.read(into: buffer, frameCount: buffer.frameCapacity)
+            if buffer.frameLength == 0 { break }
+            frames += Int64(buffer.frameLength)
+        }
+        guard frames > 0, abs(Double(frames) / format.sampleRate - duration) < 0.15 else {
+            throw CompressionError.exportFailed("压缩音频时长不符")
+        }
+    }
+
+    @discardableResult
+    public static func compressToM4A(sourceURL: URL, destinationURL: URL, bitrate: Int = 48000) async throws -> Int64 {
+        let fm = FileManager.default
+        guard fm.fileExists(atPath: sourceURL.path) else { throw CompressionError.fileNotFound }
+        let temporary = destinationURL.deletingLastPathComponent()
+            .appendingPathComponent("compression-" + UUID().uuidString + ".m4a")
+        defer { try? fm.removeItem(at: temporary) }
+        let input = try AVAudioFile(forReading: sourceURL)
+        let duration = Double(input.length) / input.processingFormat.sampleRate
+        try autoreleasepool { try encode(input, to: temporary, bitrate: bitrate) }
+        try autoreleasepool { try verify(temporary, duration: duration) }
+        let size = try temporary.resourceValues(forKeys: [.fileSizeKey]).fileSize ?? 0
+        let original = try sourceURL.resourceValues(forKeys: [.fileSizeKey]).fileSize ?? 0
+        guard size > 0, size < original else { throw CompressionError.exportFailed("压缩未节省空间") }
+        try Task.checkCancellation()
+        // Refuse to overwrite an existing recording, including one downloaded during encoding.
+        try fm.moveItem(at: temporary, to: destinationURL)
+        return Int64(size)
     }
 }

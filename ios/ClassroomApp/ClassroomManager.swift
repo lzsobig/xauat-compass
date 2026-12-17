@@ -3,6 +3,7 @@ import Combine
 import CoreMedia
 import Foundation
 import SwiftUI
+import UIKit
 
 private final class AudioCapture {
     private let lock = NSLock()
@@ -257,6 +258,12 @@ public final class ClassroomManager: ObservableObject {
     private var streamingPlayer: AVPlayer?
     private var streamingTimeObserver: Any?
     private var cancellables = Set<AnyCancellable>()
+    @Published public private(set) var isCompressingAudio = false
+    @Published public private(set) var compressionNotice = ""
+    private var compressionWorker: Task<Void, Never>?
+    private var compressionQueue: [UUID] = []
+    private var compressionID: UUID?
+    private var compressionBackgroundID: UIBackgroundTaskIdentifier = .invalid
     private var automaticMinutesQueue: [UUID] = []
     private var chunkQueues: [UUID: [UUID]] = [:]
     private var chunkQueueWorkers: [UUID: Task<Void, Never>] = [:]
@@ -305,6 +312,14 @@ public final class ClassroomManager: ObservableObject {
         updateCourseSuggestion()
         setupInterruptionObserver()
         recoverMinutesJobs()
+        // A killed encoder can leave only its unpublished temporary file behind.
+        if let files = try? FileManager.default.contentsOfDirectory(at: storageRoot, includingPropertiesForKeys: nil) {
+            for url in files where url.lastPathComponent.hasPrefix("compression-") && url.pathExtension == "m4a" {
+                let suffix = url.deletingPathExtension().lastPathComponent.dropFirst("compression-".count)
+                if UUID(uuidString: String(suffix)) != nil { try? FileManager.default.removeItem(at: url) }
+            }
+        }
+        resumeAudioCompression()
     }
     
     private static func importPersonalASRKeys() -> [String: String] {
@@ -881,7 +896,10 @@ public final class ClassroomManager: ObservableObject {
         if !sessions[idx].chunkTasks.contains(where: { $0.status == .pending || $0.status == .transcribing }) {
             finishOfflineTranscription(sessionId: sessionId)
         }
-        if sessions[idx].status == .completed { enqueueAutomaticMinutes(sessionId: sessionId) }
+        if sessions[idx].status == .completed {
+            enqueueAutomaticMinutes(sessionId: sessionId)
+            queueCompression(for: sessions[idx])
+        }
     }
 
     /// 真正的 async/await 顺序补转写队列
@@ -1083,9 +1101,6 @@ public final class ClassroomManager: ObservableObject {
         cur.endedAt = Date()
         cur.duration = max(finalDuration, cur.duration)
         
-        let rawURL = rawAudioURL(for: cur)
-        let m4aURL = audioURL(for: cur)
-        
         self.currentSession = nil
         self.isRecording = false
         self.isPaused = false
@@ -1098,74 +1113,90 @@ public final class ClassroomManager: ObservableObject {
         }
 
         
-        // 2. 模式与音频压缩处理
-        if cur.mode == .recordOnly {
-            cur.status = .recordOnlyCompleted
-            if let idx = sessions.firstIndex(where: { $0.id == cur.id }) {
-                sessions[idx] = cur
-            }
+        cur.status = cur.mode == .recordOnly ? .recordOnlyCompleted : .pendingCatchUp
+        if let index = sessions.firstIndex(where: { $0.id == cur.id }) {
+            sessions[index] = cur
             saveSessions()
-            
-            // 仅录音模式：真实调用 AudioCompressor 将 raw.caf 硬件压缩为正规 AAC 48kbps M4A
-            let sessionToCompress = cur
-            Task {
-                if FileManager.default.fileExists(atPath: rawURL.path) {
-                    do {
-                        let compSize = try await AudioCompressor.compressToM4A(sourceURL: rawURL, destinationURL: m4aURL, bitrate: 48000)
-                        await MainActor.run {
-                            if let idx = self.sessions.firstIndex(where: { $0.id == sessionToCompress.id }) {
-                                self.sessions[idx].audioSize = compSize
-                                self.saveSessions()
-                            }
-                            try? FileManager.default.removeItem(at: rawURL)
-                            print("[AudioCompressor] 仅录音模式完成正规 AAC 48kbps 压缩，真实文件大小: \(compSize) 字节")
-                        }
-                    } catch {
-                        print("[AudioCompressor] 压缩失败，保留原始音频: \(error)")
-                        try? FileManager.default.moveItem(at: rawURL, to: m4aURL)
-                    }
-                }
-            }
-        } else if cur.mode == .realtime {
-            cur.status = .pendingCatchUp
-            if let idx = sessions.firstIndex(where: { $0.id == cur.id }) {
-                sessions[idx] = cur
-            }
-            saveSessions()
-            
-            // 实时模式：执行终结完整性核验
-            self.checkAndFinalizeSessionStorage(sessionId: cur.id)
-            
-            // 容灾保护：若存在待补转写切片，在后台将 raw.caf 压缩为正规 AAC m4a 供后续播放与保存
-            let sessionForSafety = cur
-            Task {
-                if FileManager.default.fileExists(atPath: rawURL.path) && !FileManager.default.fileExists(atPath: m4aURL.path) {
-                    do {
-                        let compSize = try await AudioCompressor.compressToM4A(sourceURL: rawURL, destinationURL: m4aURL, bitrate: 48000)
-                        await MainActor.run {
-                            if let idx = self.sessions.firstIndex(where: { $0.id == sessionForSafety.id }) {
-                                self.sessions[idx].audioSize = compSize
-                                self.saveSessions()
-                            }
-                            try? FileManager.default.removeItem(at: rawURL)
-                        }
-                    } catch {
-                        try? FileManager.default.moveItem(at: rawURL, to: m4aURL)
-                    }
-                }
+            if cur.mode == .recordOnly {
+                queueCompression(for: cur)
+            } else {
+                checkAndFinalizeSessionStorage(sessionId: cur.id)
             }
         }
-        
-        
-        // 4. Cloudflare R2 可选备份（非强制）：仅当用户显式选择云端模式时触发
-        if R2UploadManager.shared.storageMode != .localOnly {
-            let sessionToSync = cur
-            Task {
-                await self.triggerCloudSync(for: sessionToSync)
-            }
-        }
-        
         try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
+    }
+
+    func resumeAudioCompression() {
+        for session in sessions where session.readyForCompression {
+            queueCompression(for: session)
+        }
+    }
+
+    private func queueCompression(for session: LessonSession) {
+        guard session.readyForCompression, session.id != compressionID,
+              !compressionQueue.contains(session.id),
+              FileManager.default.fileExists(atPath: rawAudioURL(for: session).path),
+              !FileManager.default.fileExists(atPath: audioURL(for: session).path) else { return }
+        compressionQueue.append(session.id)
+        guard compressionWorker == nil else { return }
+        compressionNotice = ""
+        isCompressingAudio = true
+        compressionWorker = Task {
+            defer {
+                finishCompressionBackgroundTask()
+                compressionWorker = nil
+                compressionID = nil
+                isCompressingAudio = false
+            }
+            compressionBackgroundID = UIApplication.shared.beginBackgroundTask(withName: "Classroom AAC") { [weak self] in
+                Task { @MainActor in
+                    self?.compressionWorker?.cancel()
+                    self?.finishCompressionBackgroundTask()
+                }
+            }
+            while !compressionQueue.isEmpty && !Task.isCancelled {
+                let id = compressionQueue.removeFirst()
+                compressionID = id
+                guard let current = sessions.first(where: { $0.id == id }), current.readyForCompression else { continue }
+                let raw = rawAudioURL(for: current)
+                let output = audioURL(for: current)
+                do {
+                    let size = try await AudioCompressor.compressToM4A(sourceURL: raw, destinationURL: output)
+                    guard let index = sessions.firstIndex(where: { $0.id == id }) else {
+                        try? FileManager.default.removeItem(at: output)
+                        continue
+                    }
+                    guard sessions[index].readyForCompression else {
+                        try? FileManager.default.removeItem(at: output)
+                        continue
+                    }
+                    sessions[index].audioSize = size
+                    saveSessions()
+                    do {
+                        try FileManager.default.removeItem(at: raw)
+                    } catch {
+                        compressionNotice = "音频已压缩，原音仍保留在手机上"
+                        continue
+                    }
+                    if sessions[index].storageMode != .localOnly && R2UploadManager.shared.storageMode != .localOnly {
+                        await triggerCloudSync(for: sessions[index])
+                    }
+                } catch {
+                    if sessions.contains(where: { $0.id == id }) {
+                        compressionNotice = "原音已保留，回到应用时会重试压缩"
+                        print("[AudioCompressor] \(error.localizedDescription)")
+                    }
+                }
+            }
+            if Task.isCancelled { compressionQueue.removeAll() }
+        }
+    }
+
+    private func finishCompressionBackgroundTask() {
+        if compressionBackgroundID != .invalid {
+            UIApplication.shared.endBackgroundTask(compressionBackgroundID)
+            compressionBackgroundID = .invalid
+        }
     }
 
     /// 触发云端同步流程（严格校验通过后，仅在 cloudFirst 模式下释放本地副本）

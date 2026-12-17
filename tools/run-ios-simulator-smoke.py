@@ -37,7 +37,7 @@ def main():
                   if device.get("isAvailable") and device["name"].startswith("iPhone")]
     if not candidates:
         raise RuntimeError("No available iPhone simulator runtime on this runner")
-    runtime, template = candidates[0]
+    runtime, template = max(candidates, key=lambda item: tuple(map(int, re.findall(r"\d+", item[0]))))
     runtimes = json.loads(run("xcrun", "simctl", "list", "runtimes", "-j", capture_output=True, timeout=60).stdout)["runtimes"]
     selected_runtime = next(item for item in runtimes if item["identifier"] == runtime)
     launch_environment = os.environ.copy()

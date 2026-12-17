@@ -51,6 +51,7 @@ public struct ContentView: View {
             }
             .tag(3)
         }
+        .classroomTabs()
         .sheet(item: $selectedSession) { session in
             LessonDetailView(session: session)
                 .environmentObject(manager)
@@ -90,8 +91,10 @@ public struct ContentView: View {
                 .frame(minHeight: 44)
                 .contentShape(Rectangle())
             }
-            .buttonStyle(.plain)
-            .background(Color(UIColor.secondarySystemGroupedBackground))
+            .classroomAction()
+            .padding(.horizontal, 12)
+            .padding(.vertical, 4)
+            .transition(.opacity)
         }
     }
 
@@ -191,12 +194,9 @@ struct RecordHomeView: View {
                                     Text("实时转写")
                                         .font(.system(size: 16, weight: .semibold))
                                 }
-                                .foregroundColor(.white)
-                                .frame(maxWidth: .infinity)
-                                .frame(height: 50)
-                                .background(Color(red: 0.0, green: 0.42, blue: 0.40)) // 建大蓝绿主色
-                                .cornerRadius(14)
+                                .frame(maxWidth: .infinity, minHeight: 36)
                             }
+                            .classroomAction(tint: Color(red: 0, green: 0.39, blue: 0.39))
                             .disabled(manager.isRecording)
 
                             Button {
@@ -215,18 +215,22 @@ struct RecordHomeView: View {
                                         .font(.system(size: 16, weight: .semibold))
                                         .foregroundColor(.primary)
                                 }
-                                .frame(maxWidth: .infinity)
-                                .frame(height: 50)
-                                .background(Color(UIColor.secondarySystemGroupedBackground))
-                                .overlay(
-                                    RoundedRectangle(cornerRadius: 14)
-                                        .stroke(Color(UIColor.separator), lineWidth: 1)
-                                )
-                                .cornerRadius(14)
+                                .frame(maxWidth: .infinity, minHeight: 36)
                             }
+                            .classroomAction()
                             .disabled(manager.isRecording)
                         }
 
+                        if manager.isCompressingAudio {
+                            Label("正在压缩录音", systemImage: "waveform")
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                                .transition(.opacity)
+                        } else if !manager.compressionNotice.isEmpty {
+                            Text(manager.compressionNotice)
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                        }
                         Text("录完自动保存到这门课，之后也能再换。")
                             .font(.caption2)
                             .foregroundColor(.secondary)
@@ -246,7 +250,7 @@ struct RecordHomeView: View {
 
                     // 历史录音卡片列表
                     VStack(alignment: .leading, spacing: 12) {
-                        Text("录过的课会按时间显示在这里。")
+                        Text("最近录音")
                             .font(.subheadline)
                             .foregroundColor(.secondary)
                             .padding(.horizontal, 4)
@@ -317,6 +321,7 @@ struct RecordHomeView: View {
                 .padding(16)
             }
             .navigationTitle("建大课堂录音")
+            .classroomScrollingTitle()
             .background(Color(UIColor.systemGroupedBackground).ignoresSafeArea())
         }
         .navigationViewStyle(StackNavigationViewStyle())
@@ -3443,7 +3448,7 @@ struct LiveRecordingControlBar: View {
     @State private var showingStopConfirm = false
 
     var body: some View {
-        HStack(spacing: 16) {
+        HStack(spacing: 8) {
             Button {
                 manager.isPaused ? manager.resumeRecording() : manager.pauseRecording()
             } label: {
@@ -3453,26 +3458,26 @@ struct LiveRecordingControlBar: View {
                 }
                 .font(.headline)
                 .frame(maxWidth: .infinity)
-                .frame(height: 48)
-                .background(Color(UIColor.tertiarySystemFill))
-                .foregroundColor(.primary)
-                .cornerRadius(12)
+                .frame(minHeight: 36)
+                .lineLimit(1)
+                .minimumScaleFactor(0.8)
             }
+            .classroomAction()
 
             Button {
                 manager.markMoment()
             } label: {
                 HStack(spacing: 6) {
-                    Image(systemName: "bookmark.fill")
+                    Image(systemName: "bookmark.fill").foregroundStyle(.orange)
                     Text("标重点")
                 }
                 .font(.headline)
                 .frame(maxWidth: .infinity)
-                .frame(height: 48)
-                .background(Color.orange.opacity(0.15))
-                .foregroundColor(.orange)
-                .cornerRadius(12)
+                .frame(minHeight: 36)
+                .lineLimit(1)
+                .minimumScaleFactor(0.8)
             }
+            .classroomAction()
             .disabled(manager.isPaused)
 
             Button {
@@ -3484,15 +3489,14 @@ struct LiveRecordingControlBar: View {
                 }
                 .font(.headline)
                 .frame(maxWidth: .infinity)
-                .frame(height: 48)
-                .background(Color.red)
-                .foregroundColor(.white)
-                .cornerRadius(12)
+                .frame(minHeight: 36)
+                .lineLimit(1)
+                .minimumScaleFactor(0.8)
             }
+            .classroomAction(tint: Color(red: 0.78, green: 0.10, blue: 0.14))
         }
         .padding(.horizontal, 16)
         .padding(.vertical, 12)
-        .background(Color(UIColor.secondarySystemGroupedBackground))
         .alert("结束本节课堂录制？", isPresented: $showingStopConfirm) {
             Button("继续录音", role: .cancel) {}
             Button("结束并保存") {
@@ -3597,7 +3601,9 @@ struct AudioPlayerControlBar: View {
         }
         .padding(.horizontal, 16)
         .padding(.vertical, 10)
-        .background(Color(UIColor.secondarySystemGroupedBackground))
+        .classroomPlayerSurface()
+        .padding(.horizontal, 12)
+        .padding(.vertical, 6)
         } else {
             HStack(spacing: 8) {
                 Image(systemName: "checkmark.circle.fill")

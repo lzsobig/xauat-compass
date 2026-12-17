@@ -21,10 +21,24 @@ permissions:
 
 jobs:
   build-ipa:
-    runs-on: macos-15
+    runs-on: macos-26
     timeout-minutes: 25
     steps:
       - uses: actions/checkout@v4
+      - name: Select latest installed stable Xcode with Liquid Glass
+        run: |
+          developer=$(python3 - <<'PY'
+          import pathlib, re
+          versions = []
+          for path in pathlib.Path("/Applications").glob("Xcode_*.app"):
+              match = re.fullmatch(r"Xcode_(\d+(?:\.\d+)*)\.app", path.name)
+              if match and int(match[1].split(".")[0]) >= 26:
+                  versions.append((tuple(map(int, match[1].split("."))), path))
+          print(max(versions)[1] / "Contents/Developer")
+          PY
+          )
+          echo "DEVELOPER_DIR=$developer" >> "$GITHUB_ENV"
+          DEVELOPER_DIR="$developer" xcodebuild -version
       - name: Run Swift Logic Unit Tests
         run: swift tests/test_swift_logic.swift
       - name: Test production classroom models and transcript boundaries

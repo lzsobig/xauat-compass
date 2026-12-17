@@ -34,6 +34,11 @@ def main():
         ["xcrun", "--sdk", sdk_name, "--show-sdk-path"], text=True
     ).strip()
     subprocess.run([sys.executable, str(ROOT / "tools" / "prepare-vad-runtime.py")], check=True)
+    sdk_version = subprocess.check_output(["xcrun", "--sdk", sdk_name, "--show-sdk-version"], text=True).strip()
+    sdk_major = int(sdk_version.split(".")[0])
+    if sdk_major < 26:
+        raise RuntimeError("Build 28 requires the iOS 26 SDK or newer")
+    sdk_flags = ["-D", "CLASSROOM_IOS27_SDK"] if sdk_major >= 27 else []
     vad_arguments = ios_runtime_arguments(ROOT / "output" / "vad-runtime" / "sherpa-onnx-1.12.20-ios", args.simulator, architecture)
     model = SOURCE / "VADAssets" / "silero_vad.int8.onnx"
     if hashlib.sha256(model.read_bytes()).hexdigest() != "c36d490aff5ab924ca6c7aeec4d8f6bd3d22db6fa17611b9c5b17eae58ac3a20":
@@ -55,7 +60,7 @@ def main():
                     "xcrun", "--sdk", sdk_name, "swiftc", "-sdk", sdk,
                     "-target", f"{architecture}-apple-ios{MINIMUM_IOS}" + ("-simulator" if args.simulator else ""), "-O", "-parse-as-library",
                     "-module-name", "ClassroomApp",
-                    *swift_sources,
+                    *sdk_flags, *swift_sources,
                     *vad_arguments,
                     "-o", str(executable),
                 ],
@@ -83,6 +88,7 @@ def main():
             "silero_model_sha256": hashlib.sha256(model.read_bytes()).hexdigest(),
             "sherpa_onnx_version": "1.12.20",
             "platform": sdk_name,
+            "sdk_version": sdk_version,
         }
         (bundle / "ClassroomBuild.json").write_text(json.dumps(manifest, indent=2), encoding="utf-8")
         if args.simulator:

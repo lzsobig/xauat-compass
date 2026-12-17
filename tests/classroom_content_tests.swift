@@ -103,6 +103,16 @@ struct ClassroomContentTests {
         missingModel.append(Array(repeating: 8000, count: 512)) { _ in nil }
         missingModel.append(Array(repeating: 0, count: 17920)) { _ in nil }
         precondition(missingModel.take() != nil, "RMS fallback must remain usable")
+        let sample = TranscriptSegment(startTime: 0, endTime: 2, text: "test")
+        var audio = LessonSession(title: "test", status: .pendingCatchUp, segments: [sample])
+        precondition(!audio.readyForCompression)
+        audio.status = .transcriptionFailed
+        precondition(!audio.readyForCompression)
+        audio.status = .completed
+        precondition(audio.readyForCompression)
+        audio.segments = []
+        precondition(!audio.readyForCompression)
+        precondition(LessonSession(title: "offline", mode: .recordOnly, status: .recordOnlyCompleted).readyForCompression)
         let boundary = TranscriptSegment(startTime: 110, endTime: 125, text: "边界以前的旧内容")
         let recent = TranscriptSegment(startTime: 130, endTime: 145, text: "最近的老师提问")
         let future = TranscriptSegment(startTime: 295, endTime: 310, text: "尚未完成的一句")

@@ -657,3 +657,12 @@ public struct LessonSession: Identifiable, Codable, Sendable {
         segments.sorted { $0.startTime < $1.startTime }.map { $0.text }.joined(separator: "\n")
     }
 }
+
+extension LessonSession {
+    var readyForCompression: Bool {
+        guard !isTempAudioPurged, audioFileName == "\(id.uuidString).m4a" else { return false }
+        if mode == .recordOnly && status == .recordOnlyCompleted { return true }
+        return status == .completed && chunkTasks.allSatisfy { $0.status == .completed }
+            && segments.contains { !$0.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
+    }
+}
