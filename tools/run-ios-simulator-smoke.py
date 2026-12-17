@@ -31,7 +31,16 @@ def main():
     with zipfile.ZipFile(archive) as source:
         source.extractall(output)
     app = output / "Payload" / "ClassroomApp.app"
-    devices = json.loads(run("xcrun", "simctl", "list", "devices", "available", "-j", capture_output=True, timeout=60).stdout)["devices"]
+    # A fresh macOS runner can take several minutes to mount simulator runtimes.
+    for attempt in range(2):
+        try:
+            devices = json.loads(run("xcrun", "simctl", "list", "devices", "available", "-j",
+                                     capture_output=True, timeout=180).stdout)["devices"]
+            break
+        except subprocess.TimeoutExpired:
+            if attempt:
+                raise
+            print("Retrying simulator discovery after cold start", flush=True)
     candidates = [(runtime, device) for runtime, entries in devices.items()
                   if ".iOS-" in runtime for device in entries
                   if device.get("isAvailable") and device["name"].startswith("iPhone")]
@@ -40,6 +49,7 @@ def main():
     runtime, template = max(candidates, key=lambda item: tuple(map(int, re.findall(r"\d+", item[0]))))
     runtimes = json.loads(run("xcrun", "simctl", "list", "runtimes", "-j", capture_output=True, timeout=60).stdout)["runtimes"]
     selected_runtime = next(item for item in runtimes if item["identifier"] == runtime)
+    print("Native smoke runtime:", runtime, template["name"], flush=True)
     launch_environment = os.environ.copy()
     workaround = False
     # Apple-confirmed Xcode 16.4/iOS 18.5 simulator loader bug, not an app or device library change.
