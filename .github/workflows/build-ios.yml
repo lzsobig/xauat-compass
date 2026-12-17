@@ -25,8 +25,8 @@ jobs:
     timeout-minutes: 25
     steps:
       - uses: actions/checkout@v4
-      - name: Select latest installed stable Xcode with Liquid Glass
-        id: xcode
+      - &select-xcode
+        name: Select latest installed stable Xcode with Liquid Glass
         run: |
           developer=$(python3 - <<'PY'
           import pathlib, re
@@ -76,24 +76,11 @@ jobs:
             output/ClassroomApp.json
           if-no-files-found: error
   simulator:
-    runs-on: macos-26
+    runs-on: macos-15
     timeout-minutes: 25
     steps:
       - uses: actions/checkout@v4
-      - name: Select latest installed stable Xcode with Liquid Glass
-        run: |
-          developer=$(python3 - <<'PY'
-          import pathlib, re
-          versions = []
-          for path in pathlib.Path("/Applications").glob("Xcode_*.app"):
-              match = re.fullmatch(r"Xcode_(\d+(?:\.\d+)*)\.app", path.name)
-              if match and int(match[1].split(".")[0]) >= 26:
-                  versions.append((tuple(map(int, match[1].split("."))), path))
-          print(max(versions)[1] / "Contents/Developer")
-          PY
-          )
-          echo "DEVELOPER_DIR=$developer" >> "$GITHUB_ENV"
-          DEVELOPER_DIR="$developer" xcodebuild -version
+      - *select-xcode
       - name: Launch native app on an iPhone simulator
         run: python3 tools/run-ios-simulator-smoke.py
       - uses: actions/upload-artifact@v4
