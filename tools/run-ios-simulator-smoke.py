@@ -75,8 +75,34 @@ def main():
         time.sleep(5)
         run("xcrun", "simctl", "spawn", device, "/bin/kill", "-0", match.group(1))
         run("xcrun", "simctl", "io", device, "screenshot", str(output / "native-home.png"), timeout=30)
+        container = Path(run("xcrun", "simctl", "get_app_container", device, "top.lzso.classroom", "data",
+                             capture_output=True, timeout=30).stdout.strip())
+        run("xcrun", "simctl", "terminate", device, "top.lzso.classroom", timeout=30)
+        probe = run("xcrun", "simctl", "launch", device, "top.lzso.classroom", "--photo-probe",
+                    capture_output=True, timeout=60, env=launch_environment)
+        pid = int(probe.stdout.strip().split()[-1])
+        report_file = container / "Documents" / "photos.json"
+        samples = []
+        deadline = time.monotonic() + 90
+        while time.monotonic() < deadline:
+            rss = int(run("ps", "-o", "rss=", "-p", str(pid), capture_output=True, timeout=5).stdout)
+            report = json.loads(report_file.read_text()) if report_file.exists() else {}
+            if "error" in report:
+                raise RuntimeError(report["error"])
+            samples.append([report.get("inserted", 0), round(rss / 1024, 1)])
+            if report.get("inserted") == 24:
+                break
+            time.sleep(0.1)
+        else:
+            raise RuntimeError("Timed out inserting 24 sample slides")
+        time.sleep(3)
+        report["settledRSSMiB"] = round(int(run("ps", "-o", "rss=", "-p", str(pid), capture_output=True).stdout) / 1024, 1)
+        report["sampledPeakRSSMiB"] = max(row[1] for row in samples)
+        print("Photo probe:", report, flush=True)
+        report["countAndRSSMiB"] = samples
+        run("xcrun", "simctl", "io", device, "screenshot", str(output / "native-photos.png"), timeout=30)
         (output / "result.json").write_text(json.dumps({"bundle_id": "top.lzso.classroom", "runtime": runtime,
-            "device": template["name"], "launched": True, "process_alive_after_5_seconds": True,
+            "photos": report, "device": template["name"], "launched": True, "process_alive_after_5_seconds": True,
             "apple_ios_18_5_simulator_library_workaround": workaround}, indent=2), encoding="utf-8")
         print("Native iPhone simulator app launch and home screenshot passed")
     except Exception as error:

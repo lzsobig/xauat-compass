@@ -470,8 +470,30 @@ extension LessonAttachment {
         if let segmentId, segments.contains(where: { $0.id == segmentId && $0.startTime <= time && time <= $0.endTime }) {
             return segmentId
         }
-        return segments.filter { $0.startTime <= time && time <= $0.endTime }
+        return segments.lazy.filter { $0.startTime <= time && time <= $0.endTime }
             .max(by: { $0.startTime < $1.startTime })?.id
+    }
+}
+
+/// Compute photo positions once for the timeline, including gaps after retranscription.
+struct TranscriptPhotos {
+    var bySegment: [UUID: [LessonAttachment]] = [:]
+    var before: [UUID: [LessonAttachment]] = [:]
+    var trailing: [LessonAttachment] = []
+
+    init(_ photos: [LessonAttachment], segments: [TranscriptSegment]) {
+        guard !photos.isEmpty else { return }
+        let ordered = segments.sorted { $0.startTime < $1.startTime }
+        var next = 0
+        for photo in photos.sorted(by: { $0.time < $1.time }) {
+            if let id = photo.resolvedSegment(in: ordered) {
+                bySegment[id, default: []].append(photo)
+            } else {
+                while next < ordered.count && ordered[next].startTime <= photo.time { next += 1 }
+                if next == ordered.count { trailing.append(photo) }
+                else { before[ordered[next].id, default: []].append(photo) }
+            }
+        }
     }
 }
 

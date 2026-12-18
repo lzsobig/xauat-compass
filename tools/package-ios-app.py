@@ -37,7 +37,7 @@ def main():
     sdk_version = subprocess.check_output(["xcrun", "--sdk", sdk_name, "--show-sdk-version"], text=True).strip()
     sdk_major = int(sdk_version.split(".")[0])
     if sdk_major < 26:
-        raise RuntimeError("Build 28 requires the iOS 26 SDK or newer")
+        raise RuntimeError("Build 29 requires the iOS 26 SDK or newer")
     sdk_flags = ["-D", "CLASSROOM_IOS27_SDK"] if sdk_major >= 27 else []
     vad_arguments = ios_runtime_arguments(ROOT / "output" / "vad-runtime" / "sherpa-onnx-1.12.20-ios", args.simulator, architecture)
     model = SOURCE / "VADAssets" / "silero_vad.int8.onnx"
@@ -51,8 +51,17 @@ def main():
         shutil.copy2(ROOT / "ios" / "Vendor" / "ZIPFoundation" / "LICENSE", bundle / "ZIPFoundation-LICENSE.txt")
         shutil.copy2(model, bundle / model.name)
         shutil.copytree(SOURCE / "VADAssets", bundle / "VADAssets")
+        icon_info = root / "AppIcon.plist"
+        subprocess.run([
+            "xcrun", "--sdk", sdk_name, "actool", str(SOURCE / "Assets.xcassets"),
+            "--compile", str(bundle), "--platform", sdk_name, "--target-device", "iphone",
+            "--target-device", "ipad", "--minimum-deployment-target", MINIMUM_IOS,
+            "--app-icon", "AppIcon", "--output-partial-info-plist", str(icon_info),
+        ], check=True)
         executable = bundle / "ClassroomApp"
         swift_sources = [str(p) for p in sorted(SOURCE.glob("*.swift"))]
+        if args.simulator:
+            swift_sources.append(str(ROOT / "tests" / "classroom_photo_probe.swift"))
         swift_sources += [str(p) for p in sorted((ROOT / "ios" / "Vendor" / "ZIPFoundation").glob("*.swift"))]
         try:
             subprocess.run(
@@ -75,6 +84,9 @@ def main():
             raise
         with (SOURCE / "Info.plist").open("rb") as file:
             info = plistlib.load(file)
+        info.update(plistlib.loads(icon_info.read_bytes()))
+        if not (bundle / "Assets.car").is_file() or "CFBundleIcons" not in info:
+            raise RuntimeError("App icon compilation failed")
         info.update(MinimumOSVersion=MINIMUM_IOS, CFBundleSupportedPlatforms=["iPhoneSimulator" if args.simulator else "iPhoneOS"])
         with (bundle / "Info.plist").open("wb") as file:
             plistlib.dump(info, file)

@@ -2107,6 +2107,7 @@ struct TranscriptTabView: View {
     @State private var shareItem: ShareItem? = nil
 
     var body: some View {
+        let photos = TranscriptPhotos(session.attachments, segments: session.segments)
         ZStack {
             VStack(spacing: 0) {
                 // 1. 断网或分片待补转写横幅（支持一键断网重试补转）
@@ -2258,7 +2259,7 @@ struct TranscriptTabView: View {
 
                 ScrollViewReader { proxy in
                     ScrollView {
-                        VStack(alignment: .leading, spacing: 14) {
+                        LazyVStack(alignment: .leading, spacing: 14) {
                         // 顶部大计时与实时模式指示
                         if isLive {
                             VStack(spacing: 8) {
@@ -2324,7 +2325,9 @@ struct TranscriptTabView: View {
                             .padding(.vertical, 50)
                         } else {
                             ForEach(session.segments) { seg in
-                                TranscriptAttachmentImages(session: session, segment: nil, orphanBefore: seg.startTime)
+                                ForEach(photos.before[seg.id] ?? []) { photo in
+                                    TranscriptAttachmentImage(session: session, attachment: photo)
+                                }
                                 HStack(alignment: .top, spacing: 10) {
                                     if isSelectMode {
                                         Button {
@@ -2365,7 +2368,6 @@ struct TranscriptTabView: View {
                                             .font(.body)
                                             .foregroundColor(.primary)
                                             .textSelection(.enabled)
-                                        TranscriptAttachmentImages(session: session, segment: seg)
                                     }
                                     .contentShape(Rectangle())
                                     .onTapGesture {
@@ -2427,6 +2429,9 @@ struct TranscriptTabView: View {
                                         Label("从本句开始播放", systemImage: "play.circle")
                                     }
                                 }
+                                ForEach(photos.bySegment[seg.id] ?? []) { photo in
+                                    TranscriptAttachmentImage(session: session, attachment: photo)
+                                }
                             }
                         }
                         if isLive {
@@ -2438,7 +2443,9 @@ struct TranscriptTabView: View {
                             }
                         }
 
-                        TranscriptAttachmentImages(session: session, segment: nil)
+                        ForEach(photos.trailing) { photo in
+                            TranscriptAttachmentImage(session: session, attachment: photo)
+                        }
                         Color.clear.frame(height: 1).id("transcript-bottom")
                     }
                     .padding(16)
@@ -3161,7 +3168,7 @@ struct QATabView: View {
             Text("请检查系统相机权限，也可以从相册选取图片。")
         }
         .sheet(isPresented: $showPhotos) {
-            ClassroomPhotoPicker { result in
+            ClassroomPhotoPicker(limit: 1600) { result in
                 showPhotos = false
                 switch result {
                 case .success(let image): withAnimation { photo = image }
@@ -3186,12 +3193,7 @@ struct QATabView: View {
 
     private func questionBubble(_ question: String, imageJPEG: Data?) -> some View {
         VStack(alignment: .trailing, spacing: 8) {
-            if let imageJPEG, let image = UIImage(data: imageJPEG) {
-                Image(uiImage: image).resizable().scaledToFit()
-                    .frame(maxWidth: 180, maxHeight: 160)
-                    .clipShape(RoundedRectangle(cornerRadius: 13))
-                    .accessibilityLabel("提问附件图片")
-            }
+            if let imageJPEG { QuestionPreview(data: imageJPEG) }
             Text(question)
                 .font(.subheadline)
                 .textSelection(.enabled)
@@ -3283,28 +3285,19 @@ private struct TranscriptAttachmentControl: View {
     }
 
     private func save(_ image: UIImage) {
-        let scale = min(1, 2400 / max(image.size.width, image.size.height))
-        let size = CGSize(width: max(1, image.size.width * scale), height: max(1, image.size.height * scale))
-        let format = UIGraphicsImageRendererFormat()
-        format.scale = 1
-        let resized = UIGraphicsImageRenderer(size: size, format: format).image { _ in
-            image.draw(in: CGRect(origin: .zero, size: size))
+        let time = insertionTime
+        Task { @MainActor in
+            do {
+                try await manager.addAttachment(sessionId: session.id, time: time, segmentId: segment?.id, image: image)
+            } catch { manager.errorMessage = "保存课件图失败：\(error.localizedDescription)" }
         }
-        guard let jpeg = resized.jpegData(compressionQuality: 0.85) else {
-            manager.errorMessage = "图片编码失败，请重新选择"
-            return
-        }
-        do {
-            try manager.addAttachment(sessionId: session.id, time: insertionTime, segmentId: segment?.id, jpeg: jpeg)
-        } catch { manager.errorMessage = "保存课件图失败：\(error.localizedDescription)" }
     }
 }
 
-private struct TranscriptAttachmentImages: View {
+private struct TranscriptAttachmentImage: View {
     @EnvironmentObject var manager: ClassroomManager
     let session: LessonSession
-    let segment: TranscriptSegment?
-    var orphanBefore: TimeInterval? = nil
+    let attachment: LessonAttachment
     @State private var removing: LessonAttachment?
 
     private func formatDuration(_ time: TimeInterval) -> String {
@@ -3312,41 +3305,21 @@ private struct TranscriptAttachmentImages: View {
         return String(format: "%02d:%02d", seconds / 60, seconds % 60)
     }
 
-    private var attachments: [LessonAttachment] {
-        session.attachments.filter { attachment in
-            guard attachment.resolvedSegment(in: session.segments) == segment?.id else { return false }
-            if segment != nil { return true }
-            let upper = orphanBefore ?? .infinity
-            let lower = session.segments.map(\.startTime).filter { $0 < upper }.max() ?? 0
-            return attachment.time >= lower && attachment.time < upper
-        }.sorted { $0.time < $1.time }
-    }
-
     var body: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            ForEach(attachments) { attachment in
-                VStack(alignment: .leading, spacing: 6) {
-                    if let image = UIImage(contentsOfFile: manager.attachmentURL(attachment).path) {
-                        Image(uiImage: image).resizable().scaledToFit().cornerRadius(10)
-                            .accessibilityLabel("课件图，\(formatDuration(attachment.time))")
-                    } else {
-                        Label("课件图文件缺失", systemImage: "photo")
-                            .foregroundColor(.secondary)
-                    }
-                    HStack {
-                        Button {
-                            manager.playAudio(session: session, seekTo: attachment.time)
-                        } label: { Label(formatDuration(attachment.time), systemImage: "play.circle") }
-                        Spacer()
-                        Button(role: .destructive) { removing = attachment } label: {
-                            Image(systemName: "trash").frame(width: 44, height: 44)
-                        }.accessibilityLabel("移除课件图")
-                    }.font(.caption)
-                }
-                .transition(.opacity.combined(with: .scale(scale: 0.98)))
-            }
+        VStack(alignment: .leading, spacing: 6) {
+            SlidePreview(url: manager.attachmentURL(attachment),
+                         label: "课件图，\(formatDuration(attachment.time))")
+            HStack {
+                Button {
+                    manager.playAudio(session: session, seekTo: attachment.time)
+                } label: { Label(formatDuration(attachment.time), systemImage: "play.circle") }
+                Spacer()
+                Button(role: .destructive) { removing = attachment } label: {
+                    Image(systemName: "trash").frame(width: 44, height: 44)
+                }.accessibilityLabel("移除课件图")
+            }.font(.caption)
         }
-        .animation(.easeInOut(duration: 0.2), value: attachments.map { $0.id })
+        .transition(.opacity.combined(with: .scale(scale: 0.98)))
         .alert("移除这张课件图？", isPresented: Binding(get: { removing != nil }, set: { if !$0 { removing = nil } })) {
             Button("取消", role: .cancel) { removing = nil }
             Button("移除", role: .destructive) {
@@ -3404,6 +3377,7 @@ private struct AnswerKeyboardDismiss: ViewModifier {
 }
 
 private struct ClassroomPhotoPicker: UIViewControllerRepresentable {
+    var limit: Int = ClassroomPhotos.slideSize
     var onResult: (Result<UIImage, Error>) -> Void
     var onCancel: () -> Void
 
@@ -3426,9 +3400,11 @@ private struct ClassroomPhotoPicker: UIViewControllerRepresentable {
 
         func picker(_ picker: PHPickerViewController, didFinishPicking results: [PHPickerResult]) {
             guard let provider = results.first?.itemProvider else { parent.onCancel(); return }
-            provider.loadObject(ofClass: UIImage.self) { [parent] item, error in
+            // Read within the provider callback while its temporary file is valid.
+            provider.loadFileRepresentation(forTypeIdentifier: UTType.image.identifier) { [parent] url, error in
+                let image = url.flatMap { ClassroomPhotos.decode(url: $0, limit: parent.limit) }
                 DispatchQueue.main.async {
-                    if let image = item as? UIImage {
+                    if let image {
                         parent.onResult(.success(image))
                     } else {
                         parent.onResult(.failure(error ?? CocoaError(.fileReadCorruptFile)))

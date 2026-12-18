@@ -163,6 +163,18 @@ struct ClassroomContentTests {
         precondition(attachment.resolvedSegment(in: [replacement]) == replacement.id)
         attachment.time = 50
         precondition(attachment.resolvedSegment(in: [replacement]) == nil, "silent timestamps stay unattached")
+        var later = replacement
+        later.id = UUID()
+        later.startTime = 60
+        later.endTime = 70
+        let attached = LessonAttachment(time: 20, segmentId: successorID, fileName: "first.jpg")
+        let last = LessonAttachment(time: 75, segmentId: nil, fileName: "last.jpg")
+        let photos = TranscriptPhotos([last, attachment, attached], segments: [replacement, later])
+        precondition(photos.bySegment[replacement.id]?.first?.id == attached.id)
+        precondition(photos.before[later.id]?.first?.id == attachment.id)
+        precondition(photos.trailing.map { $0.id } == [last.id])
+        let noTranscript = TranscriptPhotos([last, attached], segments: [])
+        precondition(noTranscript.trailing.map { $0.id } == [attached.id, last.id])
         lesson.attachments = [attachment]
         lesson.automaticMinutesAttempted = true
         let roundtrip = try decoder.decode(LessonSession.self, from: encoder.encode(lesson))

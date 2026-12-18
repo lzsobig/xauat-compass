@@ -456,13 +456,15 @@ public final class ClassroomManager: ObservableObject {
         storageRoot.appendingPathComponent("attachments").appendingPathComponent(attachment.fileName)
     }
 
-    public func addAttachment(sessionId: UUID, time: TimeInterval, segmentId: UUID?, jpeg: Data) throws {
-        guard let index = sessions.firstIndex(where: { $0.id == sessionId }) else { throw CocoaError(.fileNoSuchFile) }
-        guard !jpeg.isEmpty else { throw CocoaError(.fileWriteInvalidFileName) }
+    public func addAttachment(sessionId: UUID, time: TimeInterval, segmentId: UUID?, image: UIImage) async throws {
         let attachment = LessonAttachment(time: max(0, time), segmentId: segmentId, fileName: UUID().uuidString + ".jpg")
         let url = attachmentURL(attachment)
-        try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
-        try jpeg.write(to: url, options: .atomic)
+        try await SlideWriter.shared.save(image, to: url)
+        // Recording, transcription, or deletion can change sessions during the write.
+        guard let index = sessions.firstIndex(where: { $0.id == sessionId }) else {
+            try? FileManager.default.removeItem(at: url)
+            throw CocoaError(.fileNoSuchFile)
+        }
         var updated = sessions
         updated[index].attachments.append(attachment)
         do {

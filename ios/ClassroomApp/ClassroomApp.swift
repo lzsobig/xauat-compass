@@ -7,7 +7,17 @@ struct ClassroomApp: App {
 
     var body: some Scene {
         WindowGroup {
-            ContentView()
+            Group {
+                #if targetEnvironment(simulator)
+                if CommandLine.arguments.contains("--photo-probe") {
+                    ClassroomPhotoProbe()
+                } else {
+                    ContentView()
+                }
+                #else
+                ContentView()
+                #endif
+            }
                 .environmentObject(manager)
                 .onChange(of: scenePhase) { phase in
                     if phase == .active { manager.resumeAudioCompression() }
